@@ -84,14 +84,18 @@ internal sealed class AlwaysActivateInProcCapabilitiesProvider(
 
         serverCapabilities.SpellCheckingProvider = true;
 
-        // Enable go to definition, find all references, and go to implementation capabilities for experimentation.
+        // Enable go to definition and find all references capabilities for experimentation.
         // These are enabled regardless of the LSP feature flag to allow clients to call these handlers.
         serverCapabilities.DefinitionProvider = true;
         serverCapabilities.ReferencesProvider = new ReferenceOptions
         {
             WorkDoneProgress = true,
         };
-        serverCapabilities.ImplementationProvider = true;
+
+        // Go to implementation is deliberately not advertised here. The VS LSP client binds Roslyn's own
+        // Go To Implementation command to a private command args type, and the editor runs that binding before
+        // ours. Our [Order(Before = ...)] on GoToImplementationCommandHandler therefore cannot keep the MEF handler
+        // first, and advertising the capability routes every user-invoked Go To Implementation through LSP.
 
         return serverCapabilities;
     }
