@@ -506,8 +506,9 @@ internal sealed class LspWorkspaceManager : IDocumentChangeTracker, ILspService
         using var _ = ArrayBuilder<(SourceGeneratedDocumentIdentity Identity, DateTime Generated, SourceText Text)>.GetInstance(out var sourceGeneratedDocumentsBuilder);
         foreach (var (uri, trackedDocument) in trackedDocuments)
         {
-            if (uri.IsSourceGeneratedUri() &&
-                SourceGeneratedDocumentUri.DeserializeIdentity(workspaceCurrentSolution, uri.GetRequiredParsedUri()) is { } identity)
+            // This also covers hosts that show source generated documents under a file path (see
+            // ISourceGeneratedDocumentFilePathService); their text is tracked under that file URI.
+            if (workspaceCurrentSolution.TryGetSourceGeneratedDocumentIdentity(uri) is { } identity)
             {
                 sourceGeneratedDocumentsBuilder.Add((identity, DateTime.Now, trackedDocument.SourceText));
             }

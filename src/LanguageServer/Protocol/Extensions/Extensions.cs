@@ -96,9 +96,10 @@ internal static partial class Extensions
     /// This will not return source generated documents.
     /// </summary>
     public static ImmutableArray<TextDocument> GetTextDocuments(this Solution solution, DocumentUri documentUri)
-    {
-        var documentIds = GetDocumentIds(solution, documentUri);
+        => GetTextDocuments(solution, GetDocumentIds(solution, documentUri));
 
+    private static ImmutableArray<TextDocument> GetTextDocuments(Solution solution, ImmutableArray<DocumentId> documentIds)
+    {
         if (documentIds.IsEmpty)
             return [];
 
@@ -124,7 +125,16 @@ internal static partial class Extensions
 
         // If this is not our special scheme for generated documents, then we can just look for documents with that file path.
         if (!documentUri.IsSourceGeneratedUri())
-            return solution.GetDocumentIdsWithFilePath(documentUri.GetDocumentFilePathFromUri());
+        {
+            var documentIds = solution.GetDocumentIdsWithFilePath(documentUri.GetDocumentFilePathFromUri());
+            if (!documentIds.IsEmpty)
+                return documentIds;
+
+            // No regular document has this path. The host may be showing a source generated document under it.
+            return solution.TryGetSourceGeneratedDocumentIdentity(documentUri) is { } hostIdentity
+                ? [hostIdentity.DocumentId]
+                : [];
+        }
 
         // We can get a null documentId if we were unable to find the project associated with the
         // generated document - this can happen if say a project is unloaded.  There may be LSP requests
@@ -132,6 +142,32 @@ internal static partial class Extensions
         var documentId = SourceGeneratedDocumentUri.DeserializeIdentity(solution, documentUri.GetRequiredParsedUri())?.DocumentId;
 
         return documentId is not null ? [documentId] : [];
+    }
+
+    /// <summary>
+    /// Returns the identity of the source generated document that <paramref name="documentUri"/> refers to, if it
+    /// refers to one in <paramref name="solution"/>. That is the case for URIs with our scheme for source generated
+    /// documents, and for the file URIs of a host that shows source generated documents under a file path of its
+    /// own choosing (see <see cref="ISourceGeneratedDocumentFilePathService"/>).
+    /// </summary>
+    public static SourceGeneratedDocumentIdentity? TryGetSourceGeneratedDocumentIdentity(this Solution solution, DocumentUri documentUri)
+    {
+        if (documentUri.ParsedDocumentUri is not { } parsedUri)
+            return null;
+
+        if (documentUri.IsSourceGeneratedUri())
+            return SourceGeneratedDocumentUri.DeserializeIdentity(solution, parsedUri);
+
+        // The identity names a project of the host's main workspace; other workspaces don't contain it.
+        if (parsedUri.IsFile &&
+            solution.Services.GetService<ISourceGeneratedDocumentFilePathService>() is { } filePathService &&
+            filePathService.TryGetSourceGeneratedDocumentIdentity(parsedUri.FsPath, out var identity) &&
+            solution.ContainsProject(identity.DocumentId.ProjectId))
+        {
+            return identity;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -157,17 +193,18 @@ internal static partial class Extensions
 
     public static async ValueTask<ImmutableArray<TextDocument>> GetTextDocumentsAsync(this Solution solution, DocumentUri documentUri, CancellationToken cancellationToken)
     {
-        // If it's the URI scheme for source generated files, delegate to our other helper, otherwise we can handle anything else here.
-        if (documentUri.IsSourceGeneratedUri())
+        var documentIds = solution.GetDocumentIds(documentUri);
+
+        // A source generated document is identified either by our URI scheme for them, or by a file path its host shows
+        // it under. Either way the URI is different for each project, thus it cannot be linked into multiple projects;
+        // this means there is at most one document and we don't need to worry about calling FindDocumentInProjectContext.
+        if (documentIds is [{ IsSourceGenerated: true } sourceGeneratedDocumentId])
         {
-            // In the case of a URI scheme for source generated files, we generate a different URI for each project, thus this URI cannot be linked into multiple projects;
-            // this means we can safely call .SingleOrDefault() and not worry about calling FindDocumentInProjectContext.
-            var documentId = solution.GetDocumentIds(documentUri).SingleOrDefault();
-            var document = await solution.GetDocumentAsync(documentId, includeSourceGenerated: true, cancellationToken).ConfigureAwait(false);
+            var document = await solution.GetDocumentAsync(sourceGeneratedDocumentId, includeSourceGenerated: true, cancellationToken).ConfigureAwait(false);
             return document is not null ? [document] : [];
         }
 
-        return solution.GetTextDocuments(documentUri);
+        return GetTextDocuments(solution, documentIds);
     }
 
     private static T FindItemInProjectContext<T>(

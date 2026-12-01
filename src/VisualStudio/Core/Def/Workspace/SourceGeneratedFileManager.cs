@@ -89,6 +89,7 @@ internal sealed class SourceGeneratedFileManager : IOpenTextBufferEventListener
         ITextDocumentFactoryService textDocumentFactoryService,
         VisualStudioWorkspace visualStudioWorkspace,
         VisualStudioDocumentNavigationService visualStudioDocumentNavigationService,
+        VisualStudioSourceGeneratedDocumentFilePathService sourceGeneratedDocumentFilePathService,
         IAsynchronousOperationListenerProvider listenerProvider)
     {
         _serviceProvider = serviceProvider;
@@ -106,6 +107,10 @@ internal sealed class SourceGeneratedFileManager : IOpenTextBufferEventListener
         Directory.CreateDirectory(_temporaryDirectory);
 
         openTextBufferProvider.AddListener(this);
+
+        // Let the LSP server map the file paths we hand out back to source generated documents. Done last, since this
+        // makes us reachable from other threads.
+        sourceGeneratedDocumentFilePathService.SetFileManager(this);
     }
 
     /// <summary>
@@ -182,10 +187,22 @@ internal sealed class SourceGeneratedFileManager : IOpenTextBufferEventListener
     {
         _threadingContext.ThrowIfNotOnUIThread();
 
+        return TryGetGeneratedFileInformationFromAnyThread(filePath, out identity);
+    }
+
+    /// <summary>
+    /// Same as <see cref="TryGetGeneratedFileInformation"/>, for callers that are not on the UI thread. It only reads
+    /// state that is safe to read from any thread.
+    /// </summary>
+    internal bool TryGetGeneratedFileInformationFromAnyThread(
+        string filePath,
+        out SourceGeneratedDocumentIdentity identity)
+    {
         identity = default;
 
-        // Find GUID in "temporary directory/GUID/path/to/file.cs".
-        if (!filePath.StartsWith(_temporaryDirectory))
+        // Find GUID in "temporary directory/GUID/path/to/file.cs". The comparison ignores case because the path may
+        // have been through a URI (LSP), and parsing a URI normalizes the case of the drive letter.
+        if (!filePath.StartsWith(_temporaryDirectory, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
